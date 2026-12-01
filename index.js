@@ -23,10 +23,10 @@ http.createServer((req, res) => {
   res.end(`${BOT_NAME} شغال ✅`);
 }).listen(PORT, () => console.log(`🌐 ${BOT_NAME} على بورت ${PORT}`));
 
-// ===== تحقق من المفتاح عند البدء =====
+// ===== تحقق من مفتاح Gemini =====
 async function checkGeminiKey() {
   if (!GEMINI_KEY) {
-    console.error('❌ GEMINI_API_KEY مش موجود في Environment Variables!');
+    console.error('❌ GEMINI_API_KEY مش موجود!');
     return false;
   }
   try {
@@ -39,9 +39,9 @@ async function checkGeminiKey() {
     return true;
   } catch (e) {
     const status = e.response?.status;
-    if (status === 400) console.error('❌ مفتاح Gemini غلط أو منتهي!');
-    else if (status === 429) console.error('❌ تجاوزت حد الطلبات على Gemini!');
-    else if (status === 403) console.error('❌ مفتاح Gemini محجوب أو غير مفعل!');
+    if (status === 400) console.error('❌ مفتاح Gemini غلط!');
+    else if (status === 429) console.error('❌ تجاوزت حد الطلبات!');
+    else if (status === 403) console.error('❌ مفتاح Gemini محجوب!');
     else console.error('❌ خطأ Gemini:', e.message);
     return false;
   }
@@ -62,9 +62,9 @@ const BAD_WORDS = [
 ];
 const hasBadWord = (text) => BAD_WORDS.some(w => text.toLowerCase().includes(w));
 
-// ===== Gemini مع معالجة أخطاء كاملة =====
+// ===== Gemini =====
 async function askGemini(userId, userMessage) {
-  if (!GEMINI_KEY) return '⚠️ مفتاح Gemini مش موجود، حطه في Environment Variables';
+  if (!GEMINI_KEY) return '⚠️ مفتاح Gemini مش موجود';
 
   const hist = getMemory(userId);
   const contents = [
@@ -73,21 +73,13 @@ async function askGemini(userId, userMessage) {
   ];
 
   let attempt = 0;
-  const maxAttempts = 2;
-
-  while (attempt < maxAttempts) {
+  while (attempt < 2) {
     try {
       const res = await axios.post(
         `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${GEMINI_KEY}`,
         {
           system_instruction: {
-            parts: [{
-              text: `اسمك ${BOT_NAME}. أنت مساعد شخصي لصاحبك.
-- ردودك مختصرة جداً (جملة أو جملتين بحد أقصى)
-- بالعربية دائماً
-- ودود ومحترم
-- تتذكر سياق المحادثة`
-            }]
+            parts: [{ text: `اسمك ${BOT_NAME}. ردودك مختصرة جداً (جملة أو جملتين) بالعربية دائماً، ودود ومحترم، تتذكر سياق المحادثة.` }]
           },
           contents,
           generationConfig: { maxOutputTokens: 200, temperature: 0.7 }
@@ -96,32 +88,22 @@ async function askGemini(userId, userMessage) {
       );
 
       const reply = res.data.candidates[0].content.parts[0].text.trim();
-
-      // حفظ المحادثة
       hist.push({ role: 'user', parts: [{ text: userMessage }] });
       hist.push({ role: 'model', parts: [{ text: reply }] });
       if (hist.length > 20) hist.splice(0, 2);
-
       return reply;
 
     } catch (e) {
       attempt++;
       const status = e.response?.status;
-      console.error(`❌ خطأ Gemini (محاولة ${attempt}):`, e.message);
-
-      if (status === 429) return '⚠️ تجاوزت حد الطلبات، جرب بعد دقيقة';
-      if (status === 400) return '⚠️ مفتاح Gemini غلط، تحقق منه في Render';
-      if (status === 403) return '⚠️ مفتاح Gemini محجوب أو منتهي الصلاحية';
+      if (status === 429) return '⚠️ كثرت الطلبات، جرب بعد دقيقة';
+      if (status === 400) return '⚠️ مفتاح Gemini غلط';
+      if (status === 403) return '⚠️ مفتاح Gemini منتهي';
       if (e.code === 'ECONNABORTED') {
-        if (attempt < maxAttempts) {
-          console.log('⏳ timeout، أعيد المحاولة...');
-          await new Promise(r => setTimeout(r, 2000));
-          continue;
-        }
+        if (attempt < 2) { await new Promise(r => setTimeout(r, 2000)); continue; }
         return '⚠️ الاتصال بطيء، جرب مرة ثانية';
       }
-
-      if (attempt >= maxAttempts) return '⚠️ ما قدرت أتصل بـ Gemini، جرب بعد شوي';
+      if (attempt >= 2) return '⚠️ ما قدرت أتصل بـ Gemini';
     }
   }
 }
@@ -130,7 +112,6 @@ async function askGemini(userId, userMessage) {
 //              🚀 تشغيل البوت
 // ===================================================
 async function startBot() {
-  // تحقق من المفتاح أول شي
   await checkGeminiKey();
 
   const { state, saveCreds } = await useMultiFileAuthState('auth_info');
@@ -150,7 +131,6 @@ async function startBot() {
     markOnlineOnConnect: true,
   });
 
-  // رقم المالك
   const cleanNumber = PHONE_NUMBER?.replace(/[^0-9]/g, '');
   const ownerJid = `${cleanNumber}@s.whatsapp.net`;
 
@@ -162,10 +142,14 @@ async function startBot() {
     setTimeout(async () => {
       try {
         const code = await sock.requestPairingCode(cleanNumber);
-        console.log(`\n✅ كود الربط: ${code}`);
+        // تنسيق الكود بشكل واضح XXXX-XXXX
+        const formattedCode = code.match(/.{1,4}/g).join('-');
+        console.log('\n╔══════════════════════╗');
+        console.log(`║  كود الربط: ${formattedCode}  ║`);
+        console.log('╚══════════════════════╝');
         console.log('واتساب ← الأجهزة المرتبطة ← ربط جهاز ← ربط برقم الهاتف\n');
       } catch (err) {
-        console.error('خطأ كود:', err.message);
+        console.error('❌ خطأ كود:', err.message);
       }
     }, 3000);
   }
@@ -215,7 +199,6 @@ async function startBot() {
 
       if (!text.trim()) continue;
       const body = text.trim();
-
       const isOwner = senderUser === ownerJid || sender === ownerJid;
 
       // ===== فلتر الكلام السيء =====
